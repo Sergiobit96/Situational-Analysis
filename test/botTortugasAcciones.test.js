@@ -312,6 +312,59 @@ test('si Alpaca no llena la salida, la posición sigue con su stop y la salida s
   assert.equal(bot._datos().operaciones[0].motivo, 'canal')
 })
 
+test('al salir por el canal espera a que Alpaca cancele el stop: mientras tanto retiene las acciones (STX, 1-dic)', async () => {
+  const a = alpacaDeMentira()
+  a.px = { AAA: 100, BBB: 100 }
+  const { bot, niv } = await botCon(a, { sistemas: [1] })
+  const { bajo } = niv('AAA')
+  a.px.AAA = 105.1
+  await bot._paso()
+  // como en la apertura: la cancelación pasa unos instantes por pending_cancel
+  const orden = a.orden, cerrar = a.cerrarPosicion
+  let lecturas = 0
+  a.cancelarOrden = async id => { const o = a.ordenes.get(id); if (o.estado === 'new') o.estado = 'pending_cancel' }
+  a.orden = async id => {
+    const o = a.ordenes.get(id)
+    if (o?.estado === 'pending_cancel' && ++lecturas >= 4) o.estado = 'canceled'
+    return orden(id)
+  }
+  a.cerrarPosicion = async simbolo => {
+    const retenida = [...a.ordenes.values()].find(o => o.simbolo === simbolo && ['new', 'pending_cancel'].includes(o.estado))
+    if (retenida) throw new Error(`Alpaca 403: insufficient qty available for order (requested: ${a.qty[simbolo]}, available: 0)`)
+    return cerrar(simbolo)
+  }
+  a.px.AAA = bajo[10] - 0.01
+  await bot._paso()
+  assert.equal(bot._datos().posiciones.AAA, undefined)
+  assert.equal(a.qty.AAA, 0)
+  assert.equal(bot._datos().operaciones[0].motivo, 'canal')
+  assert.doesNotMatch(bot._datos().eventos.map(e => e.texto).join(' | '), /insufficient qty/)
+})
+
+test('si el cierre falla, la posición recupera su stop y la salida se reintenta pasado el minuto', async () => {
+  const a = alpacaDeMentira()
+  a.px = { AAA: 100, BBB: 100 }
+  const { bot, niv } = await botCon(a, { sistemas: [1] })
+  const { bajo } = niv('AAA')
+  a.px.AAA = 105.1
+  await bot._paso()
+  const cerrar = a.cerrarPosicion
+  let intentos = 0
+  a.cerrarPosicion = async () => { intentos++; throw new Error('Alpaca 403: insufficient qty available for order (requested: 5, available: 0)') }
+  a.px.AAA = bajo[10] - 0.01
+  await bot._paso()
+  assert.match(bot._datos().eventos.at(-1).texto, /no he podido cerrar .*lo reintento en 60 s/)
+  a.ahora += 10
+  await bot._paso()
+  assert.equal(intentos, 1, 'no lo reintenta en cada vuelta')
+  assert.equal(a.ordenes.get(bot._datos().posiciones.AAA.stopId)?.estado, 'new', 'mientras, vuelve a tener stop')
+  a.cerrarPosicion = cerrar
+  a.ahora += 60
+  await bot._paso()
+  assert.equal(bot._datos().posiciones.AAA, undefined)
+  assert.equal(bot._datos().operaciones[0].motivo, 'canal')
+})
+
 test('una entrada que Alpaca llena mientras se cancela cuenta con lo que entró, y lleva su stop', async () => {
   const a = alpacaDeMentira()
   a.px = { AAA: 100, BBB: 100 }

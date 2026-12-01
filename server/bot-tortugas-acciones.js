@@ -310,8 +310,20 @@ export function crearBotTortugasAcciones({ alpaca, velasDiarias, universo, archi
   // Sin llenarse del todo, la posición sigue (cerrarPosicion ya le ha quitado el stop): queda en
   // el registro, la conciliación le pone el stop por lo que quede y la salida se reintenta. Antes
   // se daba por cerrada igual: el 4-nov, en la apertura, 99 TRMB se quedaron sin stop ni bot
+  // Antes de cerrar, se quita el stop esperando a que Alpaca confirme la cancelación: mientras
+  // no lo hace, el stop retiene las acciones y el cierre se rechaza («insufficient qty available
+  // … available: 0»; STX, el 1-dic, en la apertura). Si falla, se reintenta pasado un rato y la
+  // conciliación le repone el stop mientras tanto
   async function salir(pos, motivo) {
-    const o = await alpaca.cerrarPosicion(pos.simbolo)
+    let o
+    try {
+      // el stop acaba de saltar: la conciliación de la siguiente vuelta apunta la salida
+      if (await quitarStop(pos) === 'filled') return
+      o = await alpaca.cerrarPosicion(pos.simbolo)
+    } catch (err) {
+      pos.reintentoSalida = ahora() + REINTENTO_SALIDA_S
+      throw new Error(`no he podido cerrar (${err.message}): la posición sigue abierta y lo reintento en ${REINTENTO_SALIDA_S} s`)
+    }
     const hecho = await esperarRelleno(o.id)
     pos.stopId = null
     if (!(hecho.rellena >= totalDe(pos))) {
